@@ -11,12 +11,12 @@ import rsi_report as K
 os.environ.setdefault("BREADTH_MIN_N", "200")
 K.MIN_PRICE, K.MIN_TV = 5, 0.1  # $5 미만, 20일 평균 거래대금 $1천만 미만 제외
 OUT = "site/data/us"
-# 미장 신호: 단순평균(커틀러) RSI 14, 10 이하 — 10년 백테스트(us_backtest.py) 기준. 시장 과매도 비율은 와일더 유지
-K.SIGNAL_RSI, K.RSI_THRESHOLD, K.TRACK_TAG = K.cutler_series, 10.0, "c10"
+# 미장 신호: 단순평균(커틀러) RSI 14, 15 이하 — 10년 백테스트(us_backtest.py) 기준. 시장 과매도 비율은 와일더 유지
+K.SIGNAL_RSI, K.RSI_THRESHOLD, K.TRACK_TAG = K.cutler_series, 15.0, "c15"
 
 
 def us_bt_summary(path="site/data/us/bt_compare.json"):
-    """미장 백테스트(커틀러 10)의 하락 유형별 성과"""
+    """미장 백테스트(커틀러 15)의 하락 유형별 성과"""
     import json
     try:
         o = json.load(open(path, encoding="utf-8"))
@@ -24,7 +24,7 @@ def us_bt_summary(path="site/data/us/bt_compare.json"):
         return None
     out = {"from": o["from"], "to": o["to"], "cost": o.get("cost")}
     for r in o["rows"]:
-        if r["rule"] == "C10" and r["dim"] == "b" and "a20" in r:
+        if r["rule"] == "C15" and r["dim"] == "b" and "a20" in r:
             out[r["val"]] = {k: r[k] for k in ("n", "a5", "w5", "a20", "w20")}
     return out
 SRC = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
