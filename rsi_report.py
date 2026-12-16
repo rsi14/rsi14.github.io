@@ -23,6 +23,7 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 CLOSE_HHMM = "1540"  # 이 시각(KST) 전에 실행되면 당일 값은 장중 가격이라 버리고 전 거래일 종가까지만 사용
 ASOF = None          # 과거 날짜 복구용 기준일(YYYYMMDD). 이 날짜까지의 데이터만 사용
+LIMIT = None         # 최신 날짜 데이터가 일부 종목만 들어왔을 때 그 전날까지로 제한
 RAW_CACHE = {}       # 복구 모드에서 시세를 한 번만 받기 위한 캐시
 
 session = requests.Session()
@@ -85,7 +86,15 @@ def get_daily(code, count=320):
     else:
         rows = fetch_daily(code, count)
     cut = last_closed_date()
+    if LIMIT:
+        cut = min(cut, LIMIT)
     return [r for r in rows if r[0] <= cut]
+
+
+def pick_base(last_dates):
+    """종목별 마지막 날짜 목록 → 절반 이상 종목이 그날까지 들어온 가장 최근 날짜"""
+    dates = sorted(last_dates, reverse=True)
+    return dates[(len(dates) + 1) // 2 - 1]
 
 
 def fetch_daily(code, count=320):
@@ -531,7 +540,21 @@ def main():
     if not results:
         sys.exit("시세 데이터를 가져오지 못했습니다.")
 
-    base_date = max(r["date"] for r in results)
+    base_date = pick_base([r["date"] for r in results])
+    ahead = [r for r in results if r["date"] > base_date]
+    if ahead:  # 일부 종목만 최신 날짜가 들어옴 → 그 종목도 기준일까지만 다시 계산
+        global LIMIT
+        print(f"최신 날짜 데이터가 {len(ahead)}종목뿐이라 {base_date} 기준으로 작성")
+        LIMIT = base_date
+        results = [r for r in results if r["date"] <= base_date]
+        for r in ahead:
+            try:
+                r = scan_one(r["market"], r["code"], r["name"])
+                if r:
+                    results.append(r)
+            except Exception:
+                failed += 1
+        LIMIT = None
     if ASOF and base_date != ASOF:
         print(f"{ASOF}: 휴장일이라 건너뜀")
         return
