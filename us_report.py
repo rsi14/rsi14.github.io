@@ -66,6 +66,11 @@ def main():
     uni, raw = load()
     cut = last_closed_us()
     rows_map = {s: [r for r in rows if r[0] <= cut] for s, rows in raw.items()}
+    last = [rows[-1][0] for rows in rows_map.values() if rows]
+    if last and K.pick_base(last) < max(last):  # 최신 날짜가 일부 종목만 들어온 경우 그 전날까지만 사용
+        cut = K.pick_base(last)
+        print(f"최신 날짜 데이터가 부족해 {cut} 기준으로 작성")
+        rows_map = {s: [r for r in rows if r[0] <= cut] for s, rows in rows_map.items()}
     K.get_daily = lambda code, count=None: rows_map[code]
     results = [r for r in (K.scan_one(uni[s][1], s, uni[s][0]) for s in rows_map if len(rows_map[s]) > 60) if r]
     print(f"미장 종목 {len(uni)} / 데이터 {len(results)}")
