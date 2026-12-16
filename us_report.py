@@ -2,6 +2,8 @@
 import csv
 import io
 import os
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import requests
 import yfinance as yf
@@ -30,7 +32,21 @@ def us_bt_summary(path="site/data/us/bt_compare.json"):
 SRC = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 
 
-def main():
+_cache = {}
+
+
+def last_closed_us():
+    """마감된 종가로 쓸 수 있는 마지막 날짜. 뉴욕 16:15 전이면 당일 값은 장중 가격이라 제외"""
+    if K.ASOF:
+        return K.ASOF
+    now = datetime.now(ZoneInfo("America/New_York"))
+    return (now if now.strftime("%H%M") >= "1615" else now - timedelta(days=1)).strftime("%Y%m%d")
+
+
+def load():
+    """(종목 정보, 시세) — 복구 모드에서도 한 번만 다운로드"""
+    if _cache:
+        return _cache["v"]
     uni = {r["Symbol"].replace(".", "-"): (r["Security"], r.get("GICS Sector", ""))
            for r in csv.DictReader(io.StringIO(requests.get(SRC, timeout=30).text))}
     df = yf.download(list(uni), period="2y", interval="1d", auto_adjust=False,
@@ -42,11 +58,22 @@ def main():
         except KeyError:
             continue
         rows_map[s] = [(i.strftime("%Y%m%d"), float(c), float(v)) for i, c, v in zip(d.index, d["Close"], d["Volume"])]
+    _cache["v"] = uni, rows_map
+    return uni, rows_map
+
+
+def main():
+    uni, raw = load()
+    cut = last_closed_us()
+    rows_map = {s: [r for r in rows if r[0] <= cut] for s, rows in raw.items()}
     K.get_daily = lambda code, count=None: rows_map[code]
     results = [r for r in (K.scan_one(uni[s][1], s, uni[s][0]) for s in rows_map if len(rows_map[s]) > 60) if r]
     print(f"미장 종목 {len(uni)} / 데이터 {len(results)}")
 
     base = max(r["date"] for r in results)
+    if K.ASOF and base != K.ASOF:
+        print(f"{K.ASOF}: 휴장일이라 건너뜀")
+        return
     cur = [r for r in results if r["date"] == base]
     breadth = K.market_breadth(results)
     tb = breadth.get(base)
@@ -84,4 +111,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    K.backfill(main) or main()
