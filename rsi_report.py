@@ -21,6 +21,10 @@ PANIC, PARTIAL = 25, 10  # 비율(%) 기준: 25↑ 시장 동반, 10~25 부분 �
 KST = timezone(timedelta(hours=9))
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
+CLOSE_HHMM = "1540"  # 이 시각(KST) 전에 실행되면 당일 값은 장중 가격이라 버리고 전 거래일 종가까지만 사용
+ASOF = None          # 과거 날짜 복구용 기준일(YYYYMMDD). 이 날짜까지의 데이터만 사용
+RAW_CACHE = {}       # 복구 모드에서 시세를 한 번만 받기 위한 캐시
+
 session = requests.Session()
 session.headers.update(HEADERS)
 
@@ -64,8 +68,27 @@ def list_stocks(market):
     return out
 
 
+def last_closed_date(now=None):
+    """마감된 종가로 쓸 수 있는 마지막 날짜(YYYYMMDD)"""
+    if ASOF:
+        return ASOF
+    now = now or datetime.now(KST)
+    return (now if now.strftime("%H%M") >= CLOSE_HHMM else now - timedelta(days=1)).strftime("%Y%m%d")
+
+
 def get_daily(code, count=320):
-    """[(date, close, volume)] 오래된 순"""
+    """[(date, close, volume)] 오래된 순, 마감된 날까지만"""
+    if ASOF:
+        if code not in RAW_CACHE:
+            RAW_CACHE[code] = fetch_daily(code)
+        rows = RAW_CACHE[code]
+    else:
+        rows = fetch_daily(code, count)
+    cut = last_closed_date()
+    return [r for r in rows if r[0] <= cut]
+
+
+def fetch_daily(code, count=320):
     r = get_with_retry(
         "https://fchart.stock.naver.com/sise.nhn",
         params={"symbol": code, "timeframe": "day", "count": count, "requestType": 0},
@@ -267,7 +290,7 @@ def enrich(hit):
     if hit["chg"] / 100 <= LIMIT_DOWN and "정리매매" not in flags:
         flags.append("정리매매 의심(하루 -30% 초과)")
     hit["flags"] = flags
-    news = safe_json(f"https://m.stock.naver.com/api/news/stock/{code}", {"pageSize": 10, "page": 1})
+    news = None if ASOF else safe_json(f"https://m.stock.naver.com/api/news/stock/{code}", {"pageSize": 10, "page": 1})
     try:
         raw = news if isinstance(news, list) else (news or {}).get("items", [])
         cands = []
@@ -378,7 +401,9 @@ TRACK_TAG = f"w{RSI_THRESHOLD:g}"  # 신호 기록 기준 (계산식·기준값)
 
 
 def update_tracking(results, breadth, site_dir="site/data"):
-    """신호별 이후 추이를 signals.json에 누적 (백필 구간 밖의 기존 기록은 유지)"""
+    """신호별 이후 추이를 signals.json에 누적 (백필 구간 밖의 기존 기록은 유지). 복구 모드에서는 파일을 건드리지 않음"""
+    if ASOF:
+        return [{"code": r["code"], "name": r["name"], "market": r["market"], **s} for r in results for s in r["signals"]]
     import json
     os.makedirs(site_dir, exist_ok=True)
     path = f"{site_dir}/signals.json"
@@ -507,6 +532,9 @@ def main():
         sys.exit("시세 데이터를 가져오지 못했습니다.")
 
     base_date = max(r["date"] for r in results)
+    if ASOF and base_date != ASOF:
+        print(f"{ASOF}: 휴장일이라 건너뜀")
+        return
     current = [r for r in results if r["date"] == base_date]
     breadth = market_breadth(results)
     today_b = breadth.get(base_date)
@@ -556,6 +584,8 @@ def main():
         "down": down, "idx": idx, "lgc": lgc,
     })
 
+    if ASOF:
+        return
     subject = f"[RSI 리포트] {datetime.now(KST):%Y-%m-%d} 국장 RSI {RSI_THRESHOLD:g} 이하 {len(hits)}종목"
     sent = False
     for fn, args in ((send_telegram, (report,)), (send_email, (subject, report))):
@@ -567,5 +597,16 @@ def main():
         print("\n(전송 설정 없음: 텔레그램 또는 Gmail 시크릿을 등록하세요)")
 
 
+def backfill(run):
+    """환경변수 BACKFILL(쉼표로 구분한 YYYYMMDD)이 있으면 그 날짜들의 리포트를 종가 기준으로 다시 생성"""
+    global ASOF
+    dates = re.findall(r"\d{8}", os.getenv("BACKFILL", ""))
+    for d in dates:
+        ASOF = d
+        run()
+    ASOF = None
+    return bool(dates)
+
+
 if __name__ == "__main__":
-    main()
+    backfill(main) or main()
